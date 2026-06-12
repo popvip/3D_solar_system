@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D 桌面太阳系星系仪</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000;
+            color: #ddd;
+            font-family: sans-serif;
+        }
+        #info {
+            position: absolute;
+            top: 20px;
+            width: 100%;
+            text-align: center;
+            pointer-events: none;
+            z-index: 100;
+            text-shadow: 1px 1px 2px black;
+        }
+        h1 {
+            margin: 0;
+            font-size: 24px;
+            letter-spacing: 2px;
+        }
+        p {
+            margin: 5px 0;
+            font-size: 14px;
+            color: #aaa;
+        }
+    </style>
+    <!-- 使用 Import Map 从 CDN 加载 Three.js -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <div id="info">
+        <h1>太阳系星系仪</h1>
+        <p>鼠标左键拖拽旋转视角 | 鼠标滚轮缩放大小 | 鼠标右键平移</p>
+    </div>
+    
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        // ==========================================
+        // 1. 初始化场景、相机和渲染器
+        // ==========================================
+        const scene = new THREE.Scene();
+        
+        // 生成星空背景
+        const starGeo = new THREE.BufferGeometry();
+        const starCount = 3000;
+        const starPos = new Float32Array(starCount * 3);
+        for(let i = 0; i < starCount * 3; i++) {
+            starPos[i] = (Math.random() - 0.5) * 2000;
+        }
+        starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+        const starMat = new THREE.PointsMaterial({color: 0xffffff, size: 1.2, transparent: true, opacity: 0.8});
+        const stars = new THREE.Points(starGeo, starMat);
+        scene.add(stars);
+
+        // 相机配置
+        const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 3000);
+        camera.position.set(0, 120, 200);
+
+        // 渲染器配置
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+
+        // 控制器设置 (OrbitControls)
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.maxDistance = 1000;
+        controls.minDistance = 20;
+
+        // ==========================================
+        // 2. 光照设置
+        // ==========================================
+        // 环境光：适当调亮背光面，防止暗部漆黑
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.4);
+        scene.add(ambientLight);
+
+        // 点光源：代替太阳发光，位于中心点。
+        // Three.js 新版默认开启了物理光衰减，导致远处的行星完全看不见。
+        // 这里把 distance 和 decay 都设为 0，关闭物理衰减，保证所有行星都能被照亮。
+        const pointLight = new THREE.PointLight(0xffffff, 3.0, 0, 0);
+        scene.add(pointLight);
+
+        // ==========================================
+        // 3. 纹理生成器 (Canvas) 模拟质感
+        // ==========================================
+        // 气态行星条纹纹理 (如木星、土星)
+        function createStripeTexture(color1, color2) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512;
+            canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+            for (let y = 0; y < 512; y += 8) {
+                ctx.fillStyle = (y % 48 < 24) ? color1 : color2;
+                if (Math.random() < 0.1) ctx.fillStyle = '#ffffff'; // 随机云带
+                ctx.fillRect(0, y, 512, 8);
+            }
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        // 岩石行星噪点纹理 (如地球、火星)
+        function createNoiseTexture(baseColor) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512;
+            canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = baseColor;
+            ctx.fillRect(0, 0, 512, 512);
+            for(let i = 0; i < 2000; i++) {
+                ctx.fillStyle = Math.random() > 0.5 ? 'rgba(0,0,0,0.1)' : 'rgba(255,255,255,0.1)';
+                ctx.beginPath();
+                ctx.arc(Math.random() * 512, Math.random() * 512, Math.random() * 15, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        // ==========================================
+        // 4. 创建太阳和行星
+        // ==========================================
+        const sphereGeometry = new THREE.SphereGeometry(1, 64, 64);
+        const planets = [];
+
+        // 创建太阳
+        const sunTexture = createNoiseTexture('#ffaa00');
+        const sunMaterial = new THREE.MeshBasicMaterial({ 
+            color: 0xffcc00, 
+            map: sunTexture 
+        }); // 太阳使用基础材质，不受光照阴影影响
+        const sun = new THREE.Mesh(sphereGeometry, sunMaterial);
+        sun.scale.set(10, 10, 10);
+        scene.add(sun);
+
+        /**
+         * 创建行星的通用函数
+         */
+        function createPlanet(name, size, distance, speed, color, isStripe = false, hasRing = false) {
+            // 公转基准组
+            const group = new THREE.Group();
+            
+            // 行星材质
+            const texture = isStripe ? createStripeTexture(color, '#ddbb99') : createNoiseTexture(color);
+            const material = new THREE.MeshStandardMaterial({
+                map: texture,
+                roughness: isStripe ? 0.3 : 0.8, // 气态星体显得更光滑，岩石星体粗糙
+                metalness: 0.1
+            });
+            
+            // 行星网格
+            const planet = new THREE.Mesh(sphereGeometry, material);
+            planet.scale.set(size, size, size);
+            planet.position.x = distance; // 距离太阳的半径
+            group.add(planet);
+
+            // 土星环
+            if (hasRing) {
+                const ringGeo = new THREE.RingGeometry(size * 1.5, size * 2.5, 64);
+                // 解决星环内部和外部双面可见的问题
+                const ringMat = new THREE.MeshStandardMaterial({
+                    color: 0xddccaa,
+                    side: THREE.DoubleSide,
+                    transparent: true,
+                    opacity: 0.7,
+                    roughness: 0.5
+                });
+                const ring = new THREE.Mesh(ringGeo, ringMat);
+                ring.rotation.x = -Math.PI / 2.2; // 给星环一个倾斜角
+                planet.add(ring);
+            }
+
+            // 绘制轨道辅助线
+            const pathGeo = new THREE.RingGeometry(distance - 0.2, distance + 0.2, 128);
+            const pathMat = new THREE.MeshBasicMaterial({ 
+                color: 0x555555, 
+                side: THREE.DoubleSide, 
+                transparent: true, 
+                opacity: 0.4 
+            });
+            const pathMesh = new THREE.Mesh(pathGeo, pathMat);
+            pathMesh.rotation.x = Math.PI / 2; // 轨道平铺
+            scene.add(pathMesh);
+
+            scene.add(group);
+            
+            planets.push({
+                group: group,
+                mesh: planet,
+                speed: speed,
+                angle: Math.random() * Math.PI * 2 // 赋予一个随机初始轨道角
+            });
+        }
+
+        // 行星数据 (体积、距离和公转速度进行了比例调整，以保证良好观感)
+        // 参数: 名称, 半径大小, 轨道距离, 公转速度, 颜色, 是否条纹纹理, 是否有星环
+        createPlanet('Mercury', 0.6, 18, 0.04, '#888888');         // 水星
+        createPlanet('Venus', 1.2, 26, 0.015, '#eecb8b');          // 金星
+        createPlanet('Earth', 1.3, 36, 0.01, '#2244ff');           // 地球
+        createPlanet('Mars', 0.8, 48, 0.008, '#cc5533');           // 火星
+        createPlanet('Jupiter', 3.5, 68, 0.002, '#cc9966', true);  // 木星
+        createPlanet('Saturn', 2.8, 95, 0.0009, '#eebb88', true, true); // 土星
+        createPlanet('Uranus', 2.0, 120, 0.0004, '#66ccff');       // 天王星
+        createPlanet('Neptune', 1.9, 140, 0.0001, '#3333cc');      // 海王星
+
+        // ==========================================
+        // 5. 动画循环与响应式
+        // ==========================================
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            // 太阳自转
+            sun.rotation.y += 0.002;
+
+            // 更新所有行星位置（公转）及自转
+            planets.forEach(p => {
+                p.angle += p.speed;
+                p.group.rotation.y = p.angle;    // 绕太阳公转
+                p.mesh.rotation.y += 0.015;      // 自身自转
+            });
+
+            controls.update(); // 必须在动画循环中调用，以支持 damping
+            renderer.render(scene, camera);
+        }
+
+        // 监听窗口缩放事件
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // 启动动画
+        animate();
+    </script>
+</body>
+</html>

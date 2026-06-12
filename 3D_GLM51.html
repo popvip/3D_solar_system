@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>3D 太阳系行星仪 - Solar System Orrery</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { overflow: hidden; background: #000; font-family: 'Segoe UI', Arial, sans-serif; color: #fff; }
+canvas { display: block; }
+#info-panel {
+  position: absolute; top: 10px; left: 10px; z-index: 10;
+  background: rgba(0,0,0,0.7); border: 1px solid rgba(100,150,255,0.3);
+  border-radius: 8px; padding: 12px 16px; max-width: 260px; backdrop-filter: blur(6px);
+}
+#info-panel h2 { font-size: 14px; color: #8ab4ff; margin-bottom: 6px; }
+#info-panel p { font-size: 11px; color: #aaa; line-height: 1.5; }
+#controls {
+  position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 10;
+  display: flex; gap: 10px; align-items: center;
+  background: rgba(0,0,0,0.6); border: 1px solid rgba(100,150,255,0.2);
+  border-radius: 20px; padding: 8px 18px; backdrop-filter: blur(6px);
+}
+#controls label { font-size: 11px; color: #8ab4ff; white-space: nowrap; }
+#controls input[type=range] { width: 100px; accent-color: #4488ff; }
+#controls button {
+  background: rgba(68,136,255,0.25); border: 1px solid rgba(68,136,255,0.4);
+  color: #8ab4ff; border-radius: 12px; padding: 3px 12px; font-size: 11px;
+  cursor: pointer; transition: all 0.2s;
+}
+#controls button:hover { background: rgba(68,136,255,0.5); color: #fff; }
+#controls button.active { background: rgba(68,136,255,0.6); color: #fff; }
+#planet-label {
+  position: absolute; top: 10px; right: 10px; z-index: 10;
+  background: rgba(0,0,0,0.7); border: 1px solid rgba(100,150,255,0.3);
+  border-radius: 8px; padding: 12px 16px; min-width: 200px; backdrop-filter: blur(6px);
+  display: none;
+}
+#planet-label h3 { font-size: 15px; margin-bottom: 4px; }
+#planet-label .detail { font-size: 11px; color: #aaa; line-height: 1.6; }
+#toggle-orbits, #toggle-labels, #pause-btn { }
+</style>
+</head>
+<body>
+<div id="info-panel">
+  <h2>☀ 太阳系行星仪</h2>
+  <p>鼠标拖拽旋转 | 滚轮缩放 | 点击行星查看信息</p>
+</div>
+<div id="planet-label"><h3></h3><div class="detail"></div></div>
+<div id="controls">
+  <label>速度</label>
+  <input type="range" id="speed-slider" min="0" max="5" step="0.1" value="1">
+  <button id="pause-btn" class="active">▶</button>
+  <button id="toggle-orbits">轨道</button>
+  <button id="toggle-labels">标签</button>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.163.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.163.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ── Scene Setup ──
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 2000);
+camera.position.set(30, 22, 40);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+document.body.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.minDistance = 5;
+controls.maxDistance = 300;
+
+// ── Lighting ──
+const sunLight = new THREE.PointLight(0xfff5e0, 2.5, 500, 0.5);
+sunLight.position.set(0, 0, 0);
+scene.add(sunLight);
+scene.add(new THREE.AmbientLight(0x111122, 0.35));
+
+// ── Starfield ──
+(function createStars() {
+  const geo = new THREE.BufferGeometry();
+  const count = 6000;
+  const pos = new Float32Array(count * 3);
+  const cols = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const r = 400 + Math.random() * 400;
+    const theta = Math.random() * Math.PI * 2;
+    const phi = Math.acos(2 * Math.random() - 1);
+    pos[i*3] = r * Math.sin(phi) * Math.cos(theta);
+    pos[i*3+1] = r * Math.sin(phi) * Math.sin(theta);
+    pos[i*3+2] = r * Math.cos(phi);
+    const c = 0.6 + Math.random() * 0.4;
+    cols[i*3] = c; cols[i*3+1] = c; cols[i*3+2] = c + Math.random() * 0.1;
+  }
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  scene.add(new THREE.Points(geo, new THREE.PointsMaterial({ size: 0.6, vertexColors: true, sizeAttenuation: true })));
+})();
+
+// ── Procedural Texture Helpers ──
+function makeTexture(w, h, fn) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  fn(ctx, w, h);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function noise(x, y, seed) {
+  const n = Math.sin(x * 127.1 + y * 311.7 + seed * 43758.5453) * 43758.5453;
+  return n - Math.floor(n);
+}
+
+function fbm(x, y, oct, seed) {
+  let v = 0, amp = 0.5, freq = 1;
+  for (let i = 0; i < oct; i++) {
+    v += amp * noise(x * freq, y * freq, seed + i * 17);
+    amp *= 0.5; freq *= 2;
+  }
+  return v;
+}
+
+// ── Sun ──
+const sunGeo = new THREE.SphereGeometry(2.2, 64, 64);
+const sunMat = new THREE.MeshBasicMaterial({
+  map: makeTexture(512, 256, (ctx, w, h) => {
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const u = x / w, v = y / h;
+      const n1 = fbm(u * 6, v * 6, 5, 42);
+      const n2 = fbm(u * 12, v * 12, 3, 99);
+      const r = Math.min(255, 220 + n1 * 35);
+      const g = Math.min(255, 160 + n1 * 60 + n2 * 30);
+      const b = Math.min(255, 20 + n2 * 40);
+      ctx.fillStyle = `rgb(${r|0},${g|0},${b|0})`;
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }),
+  emissive: 0xffcc44,
+  emissiveIntensity: 0,
+});
+const sun = new THREE.Mesh(sunGeo, sunMat);
+scene.add(sun);
+
+// Sun glow
+const glowMat = new THREE.SpriteMaterial({
+  map: makeTexture(256, 256, (ctx, w, h) => {
+    const cx = w / 2, cy = h / 2;
+    const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, cx);
+    grad.addColorStop(0, 'rgba(255,220,80,0.6)');
+    grad.addColorStop(0.3, 'rgba(255,160,40,0.25)');
+    grad.addColorStop(0.7, 'rgba(255,100,20,0.05)');
+    grad.addColorStop(1, 'rgba(255,60,10,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+  }),
+  transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
+});
+const glow = new THREE.Sprite(glowMat);
+glow.scale.set(12, 12, 1);
+sun.add(glow);
+
+// ── Planet Data ──
+// Real relative data: semi-major axis (AU), period (years), inclination (deg), radius (earth=1)
+const PLANET_DATA = [
+  { name: '水星 Mercury', au: 0.387, period: 0.241, incl: 7.0, radius: 0.383, rotDays: 58.6,
+    type: 'rocky', color: '#a0a0a0',
+    info: '类型: 岩石行星\n直径: 4,879 km\n轨道周期: 88 天\n表面温度: -173~427°C\n特征: 密布陨石坑的金属核心',
+    matGen: (ctx, w, h) => {
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const u = x/w, v = y/h;
+        const n1 = fbm(u*20, v*20, 5, 10);
+        const n2 = fbm(u*40, v*40, 3, 20);
+        const crater = n2 > 0.72 ? -30 : 0;
+        const base = 100 + n1 * 80 + crater;
+        const r = base * 1.05, g = base * 0.98, b = base * 0.92;
+        ctx.fillStyle = `rgb(${Math.max(0,Math.min(255,r))|0},${Math.max(0,Math.min(255,g))|0},${Math.max(0,Math.min(255,b))|0})`;
+        ctx.fillRect(x, y, 1, 1);
+      }
+    },
+    matOpts: { roughness: 0.9, metalness: 0.3 }
+  },
+  { name: '金星 Venus', au: 0.723, period: 0.615, incl: 3.39, radius: 0.949, rotDays: -243,
+    type: 'rocky', color: '#e8c56d',
+    info: '类型: 岩石行星\n直径: 12,104 km\n轨道周期: 225 天\n表面温度: ~462°C\n特征: 浓密大气层, 极端温室效应',
+    matGen: (ctx, w, h) => {
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const u = x/w, v = y/h;
+        const n1 = fbm(u*5+0.3, v*3, 4, 55);
+        const n2 = fbm(u*10, v*8, 3, 77);
+        const swirl = Math.sin(u*8+n1*3+v*2)*0.15;
+        const r = 200 + n1*50 + swirl*40;
+        const g = 160 + n1*40 + swirl*30;
+        const b = 60 + n2*40;
+        ctx.fillStyle = `rgb(${Math.max(0,Math.min(255,r))|0},${Math.max(0,Math.min(255,g))|0},${Math.max(0,Math.min(255,b))|0})`;
+        ctx.fillRect(x, y, 1, 1);
+      }
+    },
+    matOpts: { roughness: 0.7, metalness: 0.05 }
+  },
+  { name: '地球 Earth', au: 1.0, period: 1.0, incl: 0.0, radius: 1.0, rotDays: 1.0,
+    type: 'rocky', color: '#4488cc',
+    info: '类型: 岩石行星\n直径: 12,742 km\n轨道周期: 365.25 天\n表面温度: -89~57°C\n特征: 液态水, 生命存在',
+    matGen: (ctx, w, h) => {
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const u = x/w, v = y/h;
+        const continent = fbm(u*6, v*6, 5, 123);
+        const detail = fbm(u*16, v*16, 3, 456);
+        const isLand = continent > 0.48;
+        let r, g, b;
+        if (isLand) {
+          const polar = Math.abs(v - 0.5) > 0.42;
+          if (polar) { r = 220+detail*30; g = 220+detail*25; b = 230+detail*20; }
+          else { r = 50+detail*80; g = 100+detail*80; b = 30+detail*40; }
+        } else {
+          const depth = fbm(u*8, v*8, 3, 789);
+          r = 15+depth*30; g = 50+depth*50; b = 140+depth*60;
+        }
+        const cloud = fbm(u*10+0.7, v*8, 3, 321);
+        if (cloud > 0.6) { r = r*0.4+180*0.6; g = g*0.4+185*0.6; b = b*0.4+195*0.6; }
+        ctx.fillStyle = `rgb(${Math.max(0,Math.min(255,r))|0},${Math.max(0,Math.min(255,g))|0},${Math.max(0,Math.min(255,b))|0})`;
+        ctx.fillRect(x, y, 1, 1);
+      }
+    },
+    matOpts: { roughness: 0.6, metalness: 0.1 }
+  },
+  { name: '火星 Mars', au: 1.524, period: 1.881, incl: 1.85, radius: 0.532, rotDays: 1.03,
+    type: 'rocky', color: '#cc5533',
+    info: '类型: 岩石行星\n直径: 6,779 km\n轨道周期: 687 天\n表面温度: -87~-5°C\n特征: 氧化铁表面, 奥林帕斯山',
+    matGen: (ctx, w, h) => {
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const u = x/w, v = y/h;
+        const n1 = fbm(u*12, v*12, 5, 200);
+        const n2 = fbm(u*24, v*24, 3, 300);
+        const r = 160 + n1*70 + n2*20;
+        const g = 70 + n1*40 + n2*10;
+        const b = 30 + n1*25;
+        const dark = n2 > 0.65 ? -25 : 0;
+        const polar = Math.abs(v-0.5) > 0.44;
+        if (polar) { ctx.fillStyle = `rgb(${(220+n2*20)|0},${(210+n1*20)|0},${(200+n1*15)|0})`; }
+        else { ctx.fillStyle = `rgb(${Math.max(0,Math.min(255,r+dark))|0},${Math.max(0,Math.min(255,g+dark))|0},${Math.max(0,Math.min(255,b+dark))|0})`; }
+        ctx.fillRect(x, y, 1, 1);
+      }
+    },
+    matOpts: { roughness: 0.85, metalness: 0.15 }
+  },
+  { name: '木星 Jupiter', au: 5.203, period: 11.86, incl: 1.3, radius: 11.21, rotDays: 0.41,
+    type: 'gas', color: '#cc9966',
+    info: '类型: 气态巨行星\n直径: 139,820 km\n轨道周期: 11.86 年\n表面温度: ~-108°C\n特征: 大红斑, 条带状大气',
+    matGen: (ctx, w, h) => {
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const u = x/w, v = y/h;
+        const band = Math.sin(v * 28 + fbm(u*4, v*4, 2, 400)*2)*0.5+0.5;
+        const detail = fbm(u*12+band, v*20, 4, 500);
+        const storm = Math.exp(-((u-0.35)**2+(v-0.55)**2)*800)*0.8;
+        const r = 170 + band*50 + detail*30 + storm*60;
+        const g = 130 + band*40 + detail*20 - storm*20;
+        const b = 80 + band*20 + detail*15 - storm*30;
+        ctx.fillStyle = `rgb(${Math.max(0,Math.min(255,r))|0},${Math.max(0,Math.min(255,g))|0},${Math.max(0,Math.min(255,b))|0})`;
+        ctx.fillRect(x, y, 1, 1);
+      }
+    },
+    matOpts: { roughness: 0.5, metalness: 0.0 }
+  },
+  { name: '土星 Saturn', au: 9.537, period: 29.46, incl: 2.49, radius: 9.45, rotDays: 0.44,
+    type: 'gas', color: '#ddbb77', hasRings: true,
+    info: '类型: 气态巨行星\n直径: 116,460 km\n轨道周期: 29.46 年\n表面温度: ~-139°C\n特征: 壮观环系统, 低密度',
+    matGen: (ctx, w, h) => {
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const u = x/w, v = y/h;
+        const band = Math.sin(v * 22 + fbm(u*3, v*3, 2, 600)*1.5)*0.5+0.5;
+        const detail = fbm(u*10, v*16, 3, 700);
+        const r = 190 + band*45 + detail*20;
+        const g = 170 + band*35 + detail*15;
+        const b = 110 + band*25 + detail*10;
+        ctx.fillStyle = `rgb(${Math.max(0,Math.min(255,r))|0},${Math.max(0,Math.min(255,g))|0},${Math.max(0,Math.min(255,b))|0})`;
+        ctx.fillRect(x, y, 1, 1);
+      }
+    },
+    matOpts: { roughness: 0.45, metalness: 0.05 }
+  },
+  { name: '天王星 Uranus', au: 19.19, period: 84.01, incl: 0.77, radius: 4.01, rotDays: -0.72,
+    type: 'ice', color: '#77bbcc', axialTilt: 97.77,
+    info: '类型: 冰巨行星\n直径: 50,724 km\n轨道周期: 84.01 年\n表面温度: ~-197°C\n特征: 极端轴倾斜97.77°, 甲烷大气',
+    matGen: (ctx, w, h) => {
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const u = x/w, v = y/h;
+        const n = fbm(u*6, v*6, 3, 800);
+        const band = Math.sin(v*14+fbm(u*2,v*2,2,810))*0.5+0.5;
+        const r = 100 + band*30 + n*25;
+        const g = 180 + band*30 + n*20;
+        const b = 200 + band*25 + n*15;
+        ctx.fillStyle = `rgb(${Math.max(0,Math.min(255,r))|0},${Math.max(0,Math.min(255,g))|0},${Math.max(0,Math.min(255,b))|0})`;
+        ctx.fillRect(x, y, 1, 1);
+      }
+    },
+    matOpts: { roughness: 0.4, metalness: 0.1 }
+  },
+  { name: '海王星 Neptune', au: 30.07, period: 164.8, incl: 1.77, radius: 3.88, rotDays: 0.67,
+    type: 'ice', color: '#3355cc',
+    info: '类型: 冰巨行星\n直径: 49,244 km\n轨道周期: 164.8 年\n表面温度: ~-201°C\n特征: 最快风速, 深蓝色大气',
+    matGen: (ctx, w, h) => {
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const u = x/w, v = y/h;
+        const n = fbm(u*6, v*6, 3, 900);
+        const band = Math.sin(v*12+fbm(u*3,v*3,2,910)*2)*0.5+0.5;
+        const storm = Math.exp(-((u-0.6)**2+(v-0.4)**2)*600)*0.5;
+        const r = 30 + band*20 + n*15 + storm*40;
+        const g = 50 + band*40 + n*25 + storm*20;
+        const b = 170 + band*50 + n*40 + storm*30;
+        ctx.fillStyle = `rgb(${Math.max(0,Math.min(255,r))|0},${Math.max(0,Math.min(255,g))|0},${Math.max(0,Math.min(255,b))|0})`;
+        ctx.fillRect(x, y, 1, 1);
+      }
+    },
+    matOpts: { roughness: 0.4, metalness: 0.15 }
+  }
+];
+
+// ── Scale: distance & size ──
+// Compress orbital distances (sqrt scale for visibility)
+const AU_SCALE = 8; // 1 AU = 8 units at base
+const SIZE_SCALE = 0.35; // earth radius = 0.35 units
+const MIN_PLANET_SIZE = 0.15;
+
+function auToScene(au) {
+  return Math.sqrt(au) * AU_SCALE;
+}
+
+function radiusToScene(r) {
+  return Math.max(MIN_PLANET_SIZE, Math.pow(r, 0.4) * SIZE_SCALE);
+}
+
+// ── Build Planets ──
+const planets = [];
+const orbitLines = [];
+const labelDivs = [];
+
+const labelContainer = document.createElement('div');
+labelContainer.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:5;overflow:hidden;';
+document.body.appendChild(labelContainer);
+
+PLANET_DATA.forEach((pd, idx) => {
+  const orbitR = auToScene(pd.au);
+  const pr = radiusToScene(pd.radius);
+  const segs = pd.type === 'gas' || pd.type === 'ice' ? 48 : 32;
+
+  // Texture
+  const tex = makeTexture(512, 256, pd.matGen);
+
+  // Material
+  const mat = new THREE.MeshStandardMaterial({
+    map: tex,
+    roughness: pd.matOpts.roughness,
+    metalness: pd.matOpts.metalness,
+  });
+  if (pd.type === 'gas') {
+    mat.emissive = new THREE.Color(pd.color);
+    mat.emissiveIntensity = 0.04;
+  }
+  if (pd.type === 'ice') {
+    mat.emissive = new THREE.Color(pd.color);
+    mat.emissiveIntensity = 0.06;
+  }
+
+  const geo = new THREE.SphereGeometry(pr, segs, segs);
+  const mesh = new THREE.Mesh(geo, mat);
+
+  // Axial tilt
+  if (pd.axialTilt) {
+    mesh.rotation.z = pd.axialTilt * Math.PI / 180;
+  }
+
+  // Orbit group (handles inclination)
+  const orbitGroup = new THREE.Group();
+  orbitGroup.rotation.x = pd.incl * Math.PI / 180;
+  scene.add(orbitGroup);
+
+  // Pivot group (handles orbital position)
+  const pivot = new THREE.Group();
+  orbitGroup.add(pivot);
+  pivot.add(mesh);
+  mesh.position.set(orbitR, 0, 0);
+
+  // Saturn rings
+  if (pd.hasRings) {
+    const ringTex = makeTexture(512, 64, (ctx, w, h) => {
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const u = x / w;
+        const n = noise(u * 80, y, 42);
+        const gap1 = (u > 0.35 && u < 0.38) ? 0.1 : 1;
+        const gap2 = (u > 0.55 && u < 0.57) ? 0.2 : 1;
+        const bright = (0.5 + n * 0.5) * gap1 * gap2;
+        const r = 200 * bright;
+        const g = 180 * bright;
+        const b = 130 * bright;
+        const a = bright * (u < 0.15 ? u / 0.15 : u > 0.9 ? (1 - u) / 0.1 : 1) * 0.75;
+        ctx.fillStyle = `rgba(${r|0},${g|0},${b|0},${a.toFixed(2)})`;
+        ctx.fillRect(x, y, 1, 1);
+      }
+    });
+    const ringGeo = new THREE.RingGeometry(pr * 1.3, pr * 2.3, 80);
+    const ringMat = new THREE.MeshStandardMaterial({
+      map: ringTex, transparent: true, side: THREE.DoubleSide,
+      roughness: 0.6, metalness: 0.1, opacity: 0.85,
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2 + 0.47; // ~27° tilt matching Saturn
+    mesh.add(ring);
+  }
+
+  // Orbit line
+  const orbitPts = [];
+  for (let i = 0; i <= 128; i++) {
+    const a = (i / 128) * Math.PI * 2;
+    orbitPts.push(new THREE.Vector3(Math.cos(a) * orbitR, 0, Math.sin(a) * orbitR));
+  }
+  const orbitGeo = new THREE.BufferGeometry().setFromPoints(orbitPts);
+  const orbitLine = new THREE.Line(orbitGeo, new THREE.LineBasicMaterial({
+    color: 0x334466, transparent: true, opacity: 0.35
+  }));
+  orbitGroup.add(orbitLine);
+  orbitLines.push(orbitLine);
+
+  // Label div
+  const lbl = document.createElement('div');
+  lbl.textContent = pd.name.split(' ')[0];
+  lbl.style.cssText = 'position:absolute;font-size:10px;color:#8ab4ff;pointer-events:none;white-space:nowrap;text-shadow:0 0 4px #000;';
+  labelContainer.appendChild(lbl);
+  labelDivs.push(lbl);
+  lbl.visible = true;
+
+  // Store planet
+  planets.push({
+    mesh, pivot, orbitGroup, data: pd, orbitR,
+    angle: Math.random() * Math.PI * 2,
+    angularSpeed: (2 * Math.PI) / (pd.period * 60), // base: 1 year = 60s
+    rotSpeed: (2 * Math.PI) / (Math.abs(pd.rotDays) * 2),
+    rotSign: pd.rotDays < 0 ? -1 : 1,
+    pr
+  });
+});
+
+// ── Interaction ──
+const raycaster = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+const planetLabelEl = document.getElementById('planet-label');
+let selectedPlanet = null;
+
+renderer.domElement.addEventListener('click', (e) => {
+  mouse.x = (e.clientX / innerWidth) * 2 - 1;
+  mouse.y = -(e.clientY / innerHeight) * 2 + 1;
+  raycaster.setFromCamera(mouse, camera);
+  const meshes = planets.map(p => p.mesh);
+  const hits = raycaster.intersectObjects(meshes);
+  if (hits.length > 0) {
+    const hit = hits[0].object;
+    const planet = planets.find(p => p.mesh === hit);
+    if (planet) {
+      selectedPlanet = planet;
+      const d = planet.data;
+      planetLabelEl.querySelector('h3').textContent = d.name;
+      planetLabelEl.querySelector('h3').style.color = d.color;
+      planetLabelEl.querySelector('.detail').innerHTML = d.info.replace(/\n/g, '<br>');
+      planetLabelEl.style.display = 'block';
+    }
+  } else {
+    planetLabelEl.style.display = 'none';
+    selectedPlanet = null;
+  }
+});
+
+// ── Controls ──
+let speedMult = 1;
+let paused = false;
+let showOrbits = true;
+let showLabels = true;
+
+document.getElementById('speed-slider').addEventListener('input', (e) => {
+  speedMult = parseFloat(e.target.value);
+});
+
+const pauseBtn = document.getElementById('pause-btn');
+pauseBtn.addEventListener('click', () => {
+  paused = !paused;
+  pauseBtn.textContent = paused ? '▶' : '⏸';
+  pauseBtn.classList.toggle('active', !paused);
+});
+
+document.getElementById('toggle-orbits').addEventListener('click', (e) => {
+  showOrbits = !showOrbits;
+  e.target.classList.toggle('active', showOrbits);
+  orbitLines.forEach(l => l.visible = showOrbits);
+});
+
+document.getElementById('toggle-labels').addEventListener('click', (e) => {
+  showLabels = !showLabels;
+  e.target.classList.toggle('active', showLabels);
+  labelDivs.forEach(l => l.style.display = showLabels ? '' : 'none');
+});
+
+// Initialize button states
+document.getElementById('toggle-orbits').classList.add('active');
+document.getElementById('toggle-labels').classList.add('active');
+
+// ── Animation ──
+const clock = new THREE.Clock();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = clock.getDelta();
+
+  if (!paused) {
+    const sDt = dt * speedMult;
+
+    // Rotate sun
+    sun.rotation.y += sDt * 0.1;
+
+    planets.forEach(p => {
+      // Orbital motion (Kepler: angular speed ∝ 1/period)
+      p.angle += p.angularSpeed * speedMult * dt * 60;
+      p.pivot.rotation.y = p.angle;
+
+      // Self rotation
+      p.mesh.rotation.y += p.rotSpeed * p.rotSign * sDt * 0.5;
+
+      // Slight wobble for gas/ice giants
+      if (p.data.type === 'gas') {
+        p.mesh.rotation.y += sDt * 0.3;
+      }
+    });
+  }
+
+  // Update labels position
+  planets.forEach((p, i) => {
+    const worldPos = new THREE.Vector3();
+    p.mesh.getWorldPosition(worldPos);
+    const projected = worldPos.clone().project(camera);
+    if (projected.z > 1) {
+      labelDivs[i].style.display = 'none';
+      return;
+    }
+    if (showLabels) labelDivs[i].style.display = '';
+    const x = (projected.x * 0.5 + 0.5) * innerWidth;
+    const y = (-projected.y * 0.5 + 0.5) * innerHeight;
+    labelDivs[i].style.left = (x + 8) + 'px';
+    labelDivs[i].style.top = (y - 6) + 'px';
+  });
+
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+animate();
+
+// ── Resize ──
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>

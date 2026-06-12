@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D 桌面太阳系行星仪</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            --panel: rgba(6, 10, 20, 0.72);
+            --line: rgba(155, 188, 255, 0.22);
+            --text: #edf4ff;
+            --muted: #9facbf;
+            --accent: #f6c96f;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            overflow: hidden;
+            background: radial-gradient(circle at 50% 55%, #10192e 0%, #050711 48%, #010208 100%);
+            color: var(--text);
+            font-family: Inter, "Segoe UI", "Microsoft YaHei", sans-serif;
+        }
+
+        canvas {
+            display: block;
+        }
+
+        .hud {
+            position: fixed;
+            inset: 20px auto auto 20px;
+            width: min(390px, calc(100vw - 40px));
+            padding: 18px 18px 16px;
+            border: 1px solid var(--line);
+            border-radius: 20px;
+            background: linear-gradient(145deg, rgba(12, 19, 36, 0.86), rgba(7, 10, 18, 0.56));
+            box-shadow: 0 22px 80px rgba(0, 0, 0, 0.42);
+            backdrop-filter: blur(14px);
+            pointer-events: none;
+        }
+
+        .hud h1 {
+            margin: 0 0 8px;
+            font-size: clamp(22px, 4vw, 34px);
+            letter-spacing: 0.08em;
+        }
+
+        .hud p {
+            margin: 7px 0;
+            color: var(--muted);
+            font-size: 13px;
+            line-height: 1.6;
+        }
+
+        .hud strong {
+            color: var(--accent);
+            font-weight: 700;
+        }
+
+        .legend {
+            position: fixed;
+            right: 20px;
+            bottom: 20px;
+            width: min(330px, calc(100vw - 40px));
+            padding: 14px 16px;
+            border: 1px solid var(--line);
+            border-radius: 18px;
+            background: var(--panel);
+            color: var(--muted);
+            font-size: 12px;
+            line-height: 1.65;
+            backdrop-filter: blur(12px);
+        }
+
+        .legend b {
+            display: block;
+            margin-bottom: 6px;
+            color: var(--text);
+            font-size: 13px;
+        }
+
+        .loader {
+            position: fixed;
+            left: 50%;
+            bottom: 24px;
+            transform: translateX(-50%);
+            color: rgba(237, 244, 255, 0.76);
+            font-size: 12px;
+            letter-spacing: 0.08em;
+            pointer-events: none;
+        }
+
+        @media (max-width: 720px) {
+            .hud {
+                inset: 12px 12px auto;
+                width: auto;
+                padding: 14px;
+            }
+
+            .legend {
+                display: none;
+            }
+        }
+    </style>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <section class="hud" aria-label="模型说明">
+        <h1>桌面太阳系行星仪</h1>
+        <p><strong>轨道规则：</strong>半长轴、偏心率、轨道倾角和公转周期按真实数据压缩映射，内行星更快，外行星更慢。</p>
+        <p><strong>质感规则：</strong>水星金属岩面，金星厚云层，地球海陆云，火星氧化岩，木星/土星气体条带，天王星冰巨星，海王星深蓝甲烷大气。</p>
+        <p>左键旋转视角，滚轮缩放，右键平移。时间倍率：<span id="speedLabel">80</span>x</p>
+    </section>
+    <aside class="legend">
+        <b>比例说明</b>
+        行星半径与轨道距离采用观赏性压缩比例；运动关系保留真实相对周期、轨道偏心率、轨道倾角、自转轴倾角与逆向自转特征。
+    </aside>
+    <div class="loader" id="loader">LOADING ORRERY</div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x02030a, 0.0025);
+
+        const camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.1, 2600);
+        camera.position.set(-92, 72, 148);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.05;
+        document.body.appendChild(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.045;
+        controls.minDistance = 24;
+        controls.maxDistance = 560;
+        controls.target.set(0, 2, 0);
+
+        const clock = new THREE.Clock();
+        const timeScale = 80;
+        document.getElementById('speedLabel').textContent = timeScale;
+
+        scene.add(new THREE.AmbientLight(0x415075, 0.42));
+        const sunLight = new THREE.PointLight(0xfff2c8, 5.8, 980, 1.55);
+        scene.add(sunLight);
+        const rimLight = new THREE.DirectionalLight(0x7ca4ff, 1.2);
+        rimLight.position.set(-90, 80, 120);
+        scene.add(rimLight);
+
+        const sphere = new THREE.SphereGeometry(1, 96, 64);
+        const planetSystem = new THREE.Group();
+        scene.add(planetSystem);
+
+        function makeCanvasTexture(draw, width = 1024, height = 512) {
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const context = canvas.getContext('2d');
+            draw(context, width, height);
+            const texture = new THREE.CanvasTexture(canvas);
+            texture.colorSpace = THREE.SRGBColorSpace;
+            texture.wrapS = THREE.RepeatWrapping;
+            texture.wrapT = THREE.RepeatWrapping;
+            texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+            return texture;
+        }
+
+        function rand(seed) {
+            const value = Math.sin(seed * 127.1) * 43758.5453123;
+            return value - Math.floor(value);
+        }
+
+        function rockyTexture(base, highlight, dark, craterCount = 420) {
+            return makeCanvasTexture((ctx, width, height) => {
+                const gradient = ctx.createLinearGradient(0, 0, width, height);
+                gradient.addColorStop(0, highlight);
+                gradient.addColorStop(0.44, base);
+                gradient.addColorStop(1, dark);
+                ctx.fillStyle = gradient;
+                ctx.fillRect(0, 0, width, height);
+                for (let i = 0; i < craterCount; i++) {
+                    const x = rand(i + 2) * width;
+                    const y = rand(i + 40) * height;
+                    const radius = 1.5 + rand(i + 88) * 15;
+                    ctx.fillStyle = `rgba(0, 0, 0, ${0.05 + rand(i + 9) * 0.18})`;
+                    ctx.beginPath();
+                    ctx.ellipse(x, y, radius, radius * (0.45 + rand(i + 4) * 0.9), 0, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.strokeStyle = `rgba(255, 255, 255, ${0.035 + rand(i + 19) * 0.08})`;
+                    ctx.stroke();
+                }
+            });
+        }
+
+        function bandedTexture(stops, turbulence = 0.35) {
+            return makeCanvasTexture((ctx, width, height) => {
+                for (let y = 0; y < height; y++) {
+                    const wave = Math.sin(y * 0.04) * 0.04 + Math.sin(y * 0.011) * turbulence * 0.08;
+                    const t = (y / height + wave + 1) % 1;
+                    let color = stops[0][1];
+                    for (const stop of stops) {
+                        if (t >= stop[0]) color = stop[1];
+                    }
+                    ctx.fillStyle = color;
+                    ctx.fillRect(0, y, width, 1);
+                }
+                for (let i = 0; i < 1000; i++) {
+                    const x = rand(i + 150) * width;
+                    const y = rand(i + 250) * height;
+                    const length = 18 + rand(i + 350) * 95;
+                    ctx.fillStyle = `rgba(255,255,255,${0.015 + rand(i) * 0.06})`;
+                    ctx.fillRect(x, y, length, 1 + rand(i + 7) * 4);
+                }
+            });
+        }
+
+        function earthTexture() {
+            return makeCanvasTexture((ctx, width, height) => {
+                const ocean = ctx.createLinearGradient(0, 0, width, height);
+                ocean.addColorStop(0, '#0d3b74');
+                ocean.addColorStop(1, '#06172d');
+                ctx.fillStyle = ocean;
+                ctx.fillRect(0, 0, width, height);
+                for (let i = 0; i < 46; i++) {
+                    const x = rand(i + 10) * width;
+                    const y = rand(i + 22) * height;
+                    ctx.fillStyle = i % 3 === 0 ? '#3b7d46' : '#9b8f50';
+                    ctx.beginPath();
+                    for (let a = 0; a < Math.PI * 2; a += 0.32) {
+                        const radius = 18 + rand(i * 9 + a) * 64;
+                        const px = x + Math.cos(a) * radius * (1.6 + rand(i + 60) * 1.8);
+                        const py = y + Math.sin(a) * radius * (0.45 + rand(i + 70));
+                        if (a === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+                    }
+                    ctx.closePath();
+                    ctx.fill();
+                }
+                for (let i = 0; i < 120; i++) {
+                    ctx.fillStyle = `rgba(255,255,255,${0.08 + rand(i + 90) * 0.18})`;
+                    ctx.beginPath();
+                    ctx.ellipse(rand(i + 41) * width, rand(i + 54) * height, 24 + rand(i) * 80, 3 + rand(i + 2) * 12, rand(i + 3) * Math.PI, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            });
+        }
+
+        function venusTexture() {
+            return makeCanvasTexture((ctx, width, height) => {
+                const gradient = ctx.createLinearGradient(0, 0, width, height);
+                gradient.addColorStop(0, '#f6e1a5');
+                gradient.addColorStop(0.5, '#c98a43');
+                gradient.addColorStop(1, '#7c4828');
+                ctx.fillStyle = gradient;
+                ctx.fillRect(0, 0, width, height);
+                for (let y = 0; y < height; y += 5) {
+                    ctx.fillStyle = `rgba(255, 238, 180, ${0.07 + Math.sin(y * 0.035) * 0.035})`;
+                    ctx.fillRect(Math.sin(y * 0.04) * 40, y, width, 3);
+                }
+            });
+        }
+
+        function ringTexture() {
+            return makeCanvasTexture((ctx, width, height) => {
+                ctx.clearRect(0, 0, width, height);
+                for (let x = 0; x < width; x++) {
+                    const t = x / width;
+                    const alpha = 0.22 + Math.sin(t * 95) * 0.07 + rand(x) * 0.15;
+                    ctx.fillStyle = `rgba(${190 + rand(x + 4) * 55}, ${168 + rand(x + 8) * 42}, ${118 + rand(x + 12) * 32}, ${alpha})`;
+                    ctx.fillRect(x, 0, 1, height);
+                }
+            }, 1024, 32);
+        }
+
+        function buildOrbitPath(semiMajor, eccentricity, inclination, color) {
+            const points = [];
+            const segments = 360;
+            const semiMinor = semiMajor * Math.sqrt(1 - eccentricity * eccentricity);
+            const focusOffset = semiMajor * eccentricity;
+            const tilt = new THREE.Matrix4().makeRotationX(THREE.MathUtils.degToRad(inclination));
+            for (let index = 0; index <= segments; index++) {
+                const theta = index / segments * Math.PI * 2;
+                const point = new THREE.Vector3(
+                    Math.cos(theta) * semiMajor - focusOffset,
+                    0,
+                    Math.sin(theta) * semiMinor
+                ).applyMatrix4(tilt);
+                points.push(point);
+            }
+            const geometry = new THREE.BufferGeometry().setFromPoints(points);
+            const material = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.34 });
+            return new THREE.LineLoop(geometry, material);
+        }
+
+        function addLabel(text, planet, size) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 256;
+            canvas.height = 80;
+            const ctx = canvas.getContext('2d');
+            ctx.font = '700 28px Microsoft YaHei, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = 'rgba(238, 246, 255, 0.9)';
+            ctx.fillText(text, 128, 46);
+            const texture = new THREE.CanvasTexture(canvas);
+            texture.colorSpace = THREE.SRGBColorSpace;
+            const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false }));
+            sprite.position.set(0, size + 2.4, 0);
+            sprite.scale.set(10, 3.2, 1);
+            planet.add(sprite);
+        }
+
+        const sunTexture = bandedTexture([
+            [0, '#ffdc79'], [0.18, '#ff9e2c'], [0.32, '#ffd071'], [0.58, '#f56a18'], [0.76, '#ffba45']
+        ], 0.8);
+        const sun = new THREE.Mesh(sphere, new THREE.MeshBasicMaterial({ map: sunTexture, color: 0xffca5c }));
+        sun.scale.setScalar(8.5);
+        scene.add(sun);
+
+        const sunGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+            map: makeCanvasTexture((ctx, width, height) => {
+                const glow = ctx.createRadialGradient(width / 2, height / 2, 20, width / 2, height / 2, width / 2);
+                glow.addColorStop(0, 'rgba(255,220,120,0.9)');
+                glow.addColorStop(0.35, 'rgba(255,120,30,0.34)');
+                glow.addColorStop(1, 'rgba(255,120,30,0)');
+                ctx.fillStyle = glow;
+                ctx.fillRect(0, 0, width, height);
+            }, 512, 512),
+            transparent: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false
+        }));
+        sunGlow.scale.set(58, 58, 1);
+        scene.add(sunGlow);
+
+        const starsGeometry = new THREE.BufferGeometry();
+        const starCount = 5200;
+        const starPositions = new Float32Array(starCount * 3);
+        const starColors = new Float32Array(starCount * 3);
+        const color = new THREE.Color();
+        for (let i = 0; i < starCount; i++) {
+            const radius = 520 + rand(i + 1) * 1320;
+            const theta = rand(i + 2) * Math.PI * 2;
+            const phi = Math.acos(2 * rand(i + 3) - 1);
+            starPositions[i * 3] = radius * Math.sin(phi) * Math.cos(theta);
+            starPositions[i * 3 + 1] = radius * Math.cos(phi);
+            starPositions[i * 3 + 2] = radius * Math.sin(phi) * Math.sin(theta);
+            color.setHSL(0.58 + rand(i + 5) * 0.12, 0.4, 0.66 + rand(i + 8) * 0.28);
+            starColors.set([color.r, color.g, color.b], i * 3);
+        }
+        starsGeometry.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+        starsGeometry.setAttribute('color', new THREE.BufferAttribute(starColors, 3));
+        const stars = new THREE.Points(starsGeometry, new THREE.PointsMaterial({ size: 1.2, vertexColors: true, transparent: true, opacity: 0.82 }));
+        scene.add(stars);
+
+        const planetData = [
+            { name: '水星', radius: 0.383, drawSize: 0.82, semiMajor: 15, period: 87.97, eccentricity: 0.2056, orbitInclination: 7.0, axialTilt: 0.03, rotationDays: 58.6, material: 'metal-rock', texture: rockyTexture('#74706a', '#b8b5aa', '#393734', 760), roughness: 0.7, metalness: 0.42, color: 0xa99f91 },
+            { name: '金星', radius: 0.949, drawSize: 1.5, semiMajor: 21, period: 224.7, eccentricity: 0.0068, orbitInclination: 3.39, axialTilt: 177.4, rotationDays: -243, material: 'sulfur-cloud', texture: venusTexture(), roughness: 0.82, metalness: 0.0, color: 0xf0c079 },
+            { name: '地球', radius: 1, drawSize: 1.62, semiMajor: 28, period: 365.25, eccentricity: 0.0167, orbitInclination: 0.0, axialTilt: 23.44, rotationDays: 0.997, material: 'ocean-land-cloud', texture: earthTexture(), roughness: 0.54, metalness: 0.0, color: 0x80b7ff, atmosphere: 0x7db8ff, moon: true },
+            { name: '火星', radius: 0.532, drawSize: 1.06, semiMajor: 36, period: 686.98, eccentricity: 0.0934, orbitInclination: 1.85, axialTilt: 25.19, rotationDays: 1.026, material: 'iron-oxide rock', texture: rockyTexture('#b95d32', '#df9a68', '#4f271e', 620), roughness: 0.93, metalness: 0.05, color: 0xd26b42 },
+            { name: '木星', radius: 11.21, drawSize: 4.65, semiMajor: 52, period: 4332.59, eccentricity: 0.0489, orbitInclination: 1.3, axialTilt: 3.13, rotationDays: 0.414, material: 'gas bands', texture: bandedTexture([[0, '#8e5e38'], [0.16, '#e0c192'], [0.27, '#b66b45'], [0.43, '#f0d2a0'], [0.61, '#794934'], [0.78, '#d7b27b']], 0.95), roughness: 0.38, metalness: 0.0, color: 0xd9b080, spot: true },
+            { name: '土星', radius: 9.45, drawSize: 3.95, semiMajor: 72, period: 10759.22, eccentricity: 0.0565, orbitInclination: 2.49, axialTilt: 26.73, rotationDays: 0.444, material: 'gas rings', texture: bandedTexture([[0, '#b98754'], [0.2, '#efd6a5'], [0.38, '#c99c64'], [0.58, '#f6dfb4'], [0.78, '#a4764a']], 0.55), roughness: 0.42, metalness: 0.0, color: 0xe6c491, rings: true },
+            { name: '天王星', radius: 4.01, drawSize: 2.45, semiMajor: 91, period: 30685.4, eccentricity: 0.0457, orbitInclination: 0.77, axialTilt: 97.77, rotationDays: -0.718, material: 'ice methane', texture: bandedTexture([[0, '#bdf8ff'], [0.36, '#78d7e5'], [0.68, '#b8f4ee']], 0.12), roughness: 0.28, metalness: 0.02, color: 0xa6f3f5, faintRing: true },
+            { name: '海王星', radius: 3.88, drawSize: 2.35, semiMajor: 109, period: 60189, eccentricity: 0.0113, orbitInclination: 1.77, axialTilt: 28.32, rotationDays: 0.671, material: 'deep methane', texture: bandedTexture([[0, '#183a9b'], [0.28, '#315ed5'], [0.55, '#0d2470'], [0.78, '#4b86ff']], 0.32), roughness: 0.33, metalness: 0.0, color: 0x2e62d9 }
+        ];
+
+        const planets = [];
+        const startJdOffset = 140;
+        for (const [index, data] of planetData.entries()) {
+            const material = new THREE.MeshStandardMaterial({
+                map: data.texture,
+                color: data.color,
+                roughness: data.roughness,
+                metalness: data.metalness,
+                emissive: new THREE.Color(data.color).multiplyScalar(data.material.includes('gas') ? 0.015 : 0.006)
+            });
+            const pivot = new THREE.Group();
+            const axis = new THREE.Group();
+            axis.rotation.z = THREE.MathUtils.degToRad(data.axialTilt);
+            const mesh = new THREE.Mesh(sphere, material);
+            mesh.scale.setScalar(data.drawSize);
+            axis.add(mesh);
+            pivot.add(axis);
+            planetSystem.add(pivot);
+            planetSystem.add(buildOrbitPath(data.semiMajor, data.eccentricity, data.orbitInclination, data.color));
+            addLabel(data.name, axis, data.drawSize);
+
+            if (data.atmosphere) {
+                const atmosphere = new THREE.Mesh(sphere, new THREE.MeshBasicMaterial({
+                    color: data.atmosphere,
+                    transparent: true,
+                    opacity: 0.18,
+                    blending: THREE.AdditiveBlending,
+                    side: THREE.BackSide
+                }));
+                atmosphere.scale.setScalar(data.drawSize * 1.08);
+                axis.add(atmosphere);
+            }
+
+            if (data.spot) {
+                const spot = new THREE.Mesh(new THREE.SphereGeometry(0.26, 32, 16), new THREE.MeshStandardMaterial({ color: 0x9c3f2e, roughness: 0.7 }));
+                spot.position.set(data.drawSize * 0.92, -data.drawSize * 0.12, data.drawSize * 0.22);
+                spot.scale.set(1.8, 0.68, 0.18);
+                mesh.add(spot);
+            }
+
+            if (data.rings || data.faintRing) {
+                const ringGeometry = new THREE.RingGeometry(data.drawSize * 1.35, data.drawSize * (data.rings ? 2.35 : 1.72), 160, 8);
+                const uv = ringGeometry.attributes.uv;
+                for (let i = 0; i < uv.count; i++) {
+                    const x = uv.getX(i) - 0.5;
+                    const y = uv.getY(i) - 0.5;
+                    uv.setXY(i, Math.sqrt(x * x + y * y) * 2, 0.5);
+                }
+                const ring = new THREE.Mesh(ringGeometry, new THREE.MeshStandardMaterial({
+                    map: ringTexture(),
+                    color: data.rings ? 0xd8be8c : 0x98f7ff,
+                    transparent: true,
+                    opacity: data.rings ? 0.78 : 0.28,
+                    side: THREE.DoubleSide,
+                    roughness: 0.65,
+                    metalness: 0.04
+                }));
+                ring.rotation.x = Math.PI / 2;
+                axis.add(ring);
+            }
+
+            if (data.moon) {
+                const moonPivot = new THREE.Group();
+                const moon = new THREE.Mesh(sphere, new THREE.MeshStandardMaterial({
+                    map: rockyTexture('#b6b4aa', '#dedbd0', '#55524b', 340),
+                    roughness: 0.95,
+                    metalness: 0.02
+                }));
+                moon.scale.setScalar(0.42);
+                moon.position.x = data.drawSize * 2.9;
+                moonPivot.add(moon);
+                axis.add(moonPivot);
+                data.moonPivot = moonPivot;
+            }
+
+            planets.push({ data, pivot, axis, mesh, phase: index * 0.72 + startJdOffset / data.period * Math.PI * 2 });
+        }
+
+        function updatePlanetPosition(planet, elapsedDays) {
+            const data = planet.data;
+            const meanAnomaly = planet.phase + elapsedDays / data.period * Math.PI * 2;
+            let eccentricAnomaly = meanAnomaly;
+            for (let i = 0; i < 5; i++) {
+                eccentricAnomaly = meanAnomaly + data.eccentricity * Math.sin(eccentricAnomaly);
+            }
+            const semiMinor = data.semiMajor * Math.sqrt(1 - data.eccentricity * data.eccentricity);
+            const focusOffset = data.semiMajor * data.eccentricity;
+            const x = Math.cos(eccentricAnomaly) * data.semiMajor - focusOffset;
+            const z = Math.sin(eccentricAnomaly) * semiMinor;
+            const inclination = THREE.MathUtils.degToRad(data.orbitInclination);
+            planet.pivot.position.set(x, -Math.sin(inclination) * z, Math.cos(inclination) * z);
+
+            const spinDirection = data.rotationDays < 0 ? -1 : 1;
+            planet.mesh.rotation.y += spinDirection * 0.018 * (1 / Math.max(Math.abs(data.rotationDays), 0.42));
+            if (data.moonPivot) data.moonPivot.rotation.y += 0.032;
+        }
+
+        function animate() {
+            const delta = clock.getDelta();
+            const elapsedDays = clock.elapsedTime * timeScale;
+            sun.rotation.y += delta * 0.12;
+            sunGlow.material.rotation += delta * 0.04;
+            stars.rotation.y += delta * 0.006;
+            for (const planet of planets) updatePlanetPosition(planet, elapsedDays);
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        renderer.setAnimationLoop(animate);
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        document.getElementById('loader').remove();
+    </script>
+</body>
+</html>
